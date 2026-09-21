@@ -200,6 +200,15 @@ file-watcher plugin** or for a build of the current tree.
 The #14544 merge was reverted relative to its first parent, together with its
 follow-up path adaptation. The resulting source baseline is the official
 upstream + Steel merge, plus the retained integration-test import fix and this
-maintenance document. No build, test, formatter, or linter was run as part of
-the source cutover; fresh build and installed-editor/plugin verification are
-required before installation claims.
+maintenance document.
+
+Fresh verification after cutover (2026-09-21): release build succeeded and all
+177 editor integration tests passed. Installed `/usr/local/bin/hx` reports
+`25.07.1 (8cde90f4)`; runtime and Rust grammar/query health checks pass from
+`/tmp`. The optional `lldb-dap` debugger is not installed.
+
+The separate plugin was built, installed under `~/.config/helix/helix-file-watcher`
+with its native library under `~/.steel/native`, and enabled in `init.scm`.
+Launching the installed `hx` from `/tmp` with the real user configuration
+successfully reloaded an external edit. Detailed plugin safety and replacement
+verification is recorded in the plugin collection's `AGENTS.md`.
