@@ -33,6 +33,12 @@ collection's root `AGENTS.md` records local safety changes and the build/install
 procedure. The local checkout is
 `/home/gngeorgiev/projects/helix-plugins`; future plugins also belong there.
 
+The collection also owns the `ui` → `terminal` → `lazygit` composition:
+reusable themed popup framing, a native PTY-backed terminal component, and the
+thin Git application command. Keep these features out of Helix core. Follow
+the collection's installer and real-TUI verification instructions; rebuilding
+this fork alone does not install these packages.
+
 ## Remotes and history
 
 - `origin`: `https://git.gngeorgiev.dev/gngeorgiev/helix-fork.git` (private, writable).
