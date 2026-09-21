@@ -164,3 +164,21 @@ Before installing or publishing an update:
 
 Document any upstream PR limitations or failing checks honestly. Do not hide
 failures by disabling Steel, reload, workspace trust, or grammars.
+
+## Initial verification (2026-09-21)
+
+- Release build with `steel,git` succeeded, including grammar compilation.
+- Existing `helix-term` integration suite: 177 passed.
+- `cargo fmt --all --check` passed.
+- Actual tmux TUI: exported Steel command inserted and saved `STEEL_PLUGIN_OK`.
+- External edits reloaded both the visible buffer and an inactive open buffer.
+- A file outside the workspace reloaded via polling.
+- An external edit to an unsaved buffer displayed a reload prompt; Escape kept
+  the unsaved text intact.
+- Integration fixes: retained trust-aware VCS discovery/reload, adapted the
+  watcher's old `Option<&PathBuf>` assumptions to upstream `Option<&Path>`,
+  and removed a duplicate terminal-event import in the existing test helpers.
+
+The alternative https://github.com/mattwparas/helix-file-watcher was reviewed but
+is not installed. Its current Scheme code reloads on newer timestamps without
+an unsaved-buffer guard. Do not enable it alongside the built-in watcher.
