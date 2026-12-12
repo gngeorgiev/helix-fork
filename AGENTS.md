@@ -39,6 +39,15 @@ thin Git application command. Keep these features out of Helix core. Follow
 the collection's installer and real-TUI verification instructions; rebuilding
 this fork alone does not install these packages.
 
+The local Steel API also exposes `(prompt-with-context label documentation
+callback)`, backed by native prompt contextual help. This generic helper keeps
+long target paths above a short editable label; it contains no file-tree policy.
+The existing two-argument `prompt` API remains unchanged. Consumers need the
+updated binary and a restart; this addition does not change runtime assets.
+Verified with a locked release build and actual installed-editor prompts: both
+the contextual helper and the original two-argument API accepted input and ran
+their callbacks. File-action verification is recorded in the plugin collection.
+
 ## Remotes and history
 
 - `origin`: `https://git.gngeorgiev.dev/gngeorgiev/helix-fork.git` (private, writable).
@@ -106,7 +115,10 @@ The build script fetches/builds grammars into `runtime/grammars`. Do not set
 binary and matching runtime together:
 
 ```sh
-sudo install -Dm755 target/release/hx /usr/local/bin/hx
+# Replace atomically; never write into an executable used by a running editor.
+hx_stage=$(sudo mktemp /usr/local/bin/.hx.XXXXXX)
+sudo install -m755 target/release/hx "$hx_stage"
+sudo mv -f "$hx_stage" /usr/local/bin/hx
 sudo install -d /usr/local/share/helix/runtime
 # Copy runtime files without the large grammar source/build checkout.
 tar -C runtime --exclude='./grammars/sources' -cf - . \
@@ -218,3 +230,46 @@ with its native library under `~/.steel/native`, and enabled in `init.scm`.
 Launching the installed `hx` from `/tmp` with the real user configuration
 successfully reloaded an external edit. Detailed plugin safety and replacement
 verification is recorded in the plugin collection's `AGENTS.md`.
+
+## Exact-preimage document APIs (2026-09-23)
+
+`helix/editor.scm` exports three generic helpers for external editor clients:
+`editor-document-snapshot-json`, `editor-snapshots-json`, and
+`editor-apply-edits-json`. Their implementation is isolated in
+`helix-term/src/commands/engine/steel/document_transactions.rs`. Agent policy,
+queueing, provider integration, permissions and popup UI remain in the private
+plugin collection's `inline-ai/` package, not in Helix core.
+
+Snapshots include numeric document ID, path, per-change version, full unsaved
+text, primary cursor/selection and language. Apply requests contain exact
+preimages and sorted nonoverlapping Unicode-scalar ranges. Open targets require
+the matching ID, path, version and text; existing closed files require an
+absolute path and matching decoded text, and are loaded without changing focus.
+Every target is validated before any text mutation. Each document gets a native
+transaction and separate undo boundary; there is no cross-document single undo
+or automatic save. No create/delete/rename operation is exposed by these APIs.
+
+Completion-preview ghosts must be dismissed before capture/apply. Stale text,
+versions, paths, malformed ranges and oversized input return JSON errors.
+Limits are 8 MiB per document, 16 MiB snapshot text, 32 MiB JSON, 64 documents
+and 8192 edits. A load failure can leave newly opened buffers present but
+unmodified. This is not a filesystem sandbox against concurrent hostile
+replacement during the underlying native open operation.
+
+The pinned Steel JSON decoder produces symbol keys and floating-point numbers.
+Consumers round-trip bounded integer fields as exact integers before sending
+them back to the native parser; `inline-ai.scm` normalizes at its JSON boundary.
+
+Verification: locked release build with Steel/Git and grammars, all 177 editor
+integration tests, four host transaction regressions, and `cargo fmt --all --check`
+passed. Actual updated Helix exercised Unicode edits, stale/overlap rejection,
+all-target stale preflight, inactive/closed-path application without focus changes,
+unsaved text and undo. The matching watcher still reloaded visible/inactive files
+and atomic replacements outside a workspace, while preserving dirty buffers.
+
+The verified binary was installed atomically and its matching runtime copied. Fresh
+installed-editor checks from `/tmp` report `25.07.1 (10bdb4b2)` and passing Rust
+grammar/query health; the optional `lldb-dap` remains unavailable. The separate
+inline-ai package was verified with real OMP and the user-approved shortcuts.
+Its settings, policy and detailed verification record belong in the plugin
+collection, not this fork. Existing editors must restart to load these APIs.

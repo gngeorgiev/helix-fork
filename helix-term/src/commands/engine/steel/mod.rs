@@ -1,4 +1,5 @@
 pub mod components;
+mod document_transactions;
 
 use arc_swap::{ArcSwap, ArcSwapAny};
 use helix_core::{
@@ -1617,6 +1618,8 @@ fn load_editor_api(engine: &mut Engine, generate_sources: bool) {
         })
         .register_fn("doc-closed-text", |info: OnDocClosedEvent| info.text)
         .register_fn("doc-closed-path", |info: OnDocClosedEvent| info.path);
+
+    document_transactions::register(&mut module);
 
     if generate_sources {
         generate_module("editor.scm", &builtin_editor_command_module);
@@ -3717,6 +3720,7 @@ fn configure_lsp_globals() {
         "acquire-context-lock",
         "SteelDynamicComponent?",
         "prompt",
+        "prompt-with-context",
         "picker",
         "#%exp-picker",
         "Component::Text",
@@ -4366,60 +4370,76 @@ fn configure_engine_impl(mut engine: Engine) -> Engine {
         }
     });
 
+    fn make_prompt(
+        label: String,
+        documentation: Option<String>,
+        callback_fn: SteelVal,
+    ) -> WrappedDynComponent {
+        let callback_fn_guard = callback_fn.as_rooted();
+
+        let mut prompt = Prompt::new(
+            label.into(),
+            None,
+            |_, _| Vec::new(),
+            move |cx, input, prompt_event| {
+                log::info!("Calling dynamic prompt callback");
+
+                if prompt_event != PromptEvent::Validate {
+                    return;
+                }
+
+                let mut ctx = Context {
+                    register: None,
+                    count: None,
+                    editor: cx.editor,
+                    callback: Vec::new(),
+                    on_next_key_callback: None,
+                    jobs: cx.jobs,
+                };
+
+                let cloned_func = callback_fn_guard.value();
+
+                with_interrupt_handler(|| {
+                    enter_engine(|guard| {
+                        if let Err(e) = guard
+                            .with_mut_reference::<Context, Context>(&mut ctx)
+                            .consume(move |engine, args| {
+                                let context = args[0].clone();
+
+                                engine.update_value(CTX, context);
+
+                                engine.call_function_with_args(
+                                    cloned_func.clone(),
+                                    vec![input.into_steelval().unwrap()],
+                                )
+                            })
+                        {
+                            present_error_inside_engine_context(&mut ctx, guard, e);
+                        }
+                    })
+                });
+
+                patch_callbacks(&mut ctx);
+            },
+        );
+        if let Some(documentation) = documentation {
+            prompt.doc_fn = Box::new(move |_| Some(documentation.clone().into()));
+        }
+
+        WrappedDynComponent {
+            inner: Some(Box::new(prompt)),
+        }
+    }
+
+    engine.register_fn("prompt", |label: String, callback: SteelVal| {
+        make_prompt(label, None, callback)
+    });
+    // Context is rendered in the native wrapped help area, not the input
+    // prefix. Long paths therefore cannot consume the editable line.
     engine.register_fn(
-        "prompt",
-        |prompt: String, callback_fn: SteelVal| -> WrappedDynComponent {
-            let callback_fn_guard = callback_fn.as_rooted();
-
-            let prompt = Prompt::new(
-                prompt.into(),
-                None,
-                |_, _| Vec::new(),
-                move |cx, input, prompt_event| {
-                    log::info!("Calling dynamic prompt callback");
-
-                    if prompt_event != PromptEvent::Validate {
-                        return;
-                    }
-
-                    let mut ctx = Context {
-                        register: None,
-                        count: None,
-                        editor: cx.editor,
-                        callback: Vec::new(),
-                        on_next_key_callback: None,
-                        jobs: cx.jobs,
-                    };
-
-                    let cloned_func = callback_fn_guard.value();
-
-                    with_interrupt_handler(|| {
-                        enter_engine(|guard| {
-                            if let Err(e) = guard
-                                .with_mut_reference::<Context, Context>(&mut ctx)
-                                .consume(move |engine, args| {
-                                    let context = args[0].clone();
-
-                                    engine.update_value(CTX, context);
-
-                                    engine.call_function_with_args(
-                                        cloned_func.clone(),
-                                        vec![input.into_steelval().unwrap()],
-                                    )
-                                })
-                            {
-                                present_error_inside_engine_context(&mut ctx, guard, e);
-                            }
-                        })
-                    });
-
-                    patch_callbacks(&mut ctx);
-                },
-            );
-
-            WrappedDynComponent {
-                inner: Some(Box::new(prompt)),
-            }
+        "prompt-with-context",
+        |label: String, documentation: String, callback: SteelVal| {
+            make_prompt(label, Some(documentation), callback)
         },
     );
 

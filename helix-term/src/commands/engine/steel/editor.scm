@@ -177,6 +177,35 @@
 ;;
 (define editor-all-documents helix.editor-all-documents)
 
+(provide editor-document-snapshot-json editor-snapshots-json editor-apply-edits-json)
+;;@doc
+;; Return a JSON snapshot of an open document identified by its numeric id.
+;; The snapshot contains id, path (or null), version, full unsaved text, cursor
+;; anchor, primary selection {start,end}, and language (or null). Positions count
+;; Unicode scalar values, not bytes or UTF-16 code units.
+;; Errors are JSON objects with {ok:false,error:string}, including an active
+;; completion preview: dismiss that preview before capturing or applying.
+(define editor-document-snapshot-json helix.editor-document-snapshot-json)
+;;@doc
+;; Return an array of snapshots for all open documents, focused document first.
+;; The entire call fails rather than omitting buffers when the batch exceeds
+;; 64 documents or 16 MiB of text (8 MiB per document).
+(define editor-snapshots-json helix.editor-snapshots-json)
+;;@doc
+;; Apply an explicitly accepted JSON batch to editor buffers, without saving.
+;; Input: {documents:[{id?,path?,version?,text,edits:[{start,end,text}]}]}.
+;; Open buffers require their id, version, exact full preimage, and matching path
+;; (null for scratch buffers). Closed files require an absolute path and exact
+;; full preimage; they are loaded without switching focus, only on this call.
+;; A path-only proposal is rejected if its file has since been opened.
+;; All targets are checked before any text changes; stale proposals are never
+;; rebased. Each changed document gets separate undo checkpoints, and native
+;; transactions map selections without changing editor mode. A load failure may
+;; leave unmodified newly loaded buffers open. Input is bounded to 32 MiB,
+;; 64 documents, 8192 nonoverlapping edits, and 8 MiB text per document.
+;; Result: {ok:true,documents:[{id,version}]} or {ok:false,error:string}.
+(define editor-apply-edits-json helix.editor-apply-edits-json)
+
 (provide cx->cursor)
 ;;@doc
 ;;DEPRECATED: Please use `current-cursor`
