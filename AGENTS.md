@@ -296,3 +296,15 @@ document-transaction APIs were adapted.
 Verification: locked release build, 189 integration tests, 23 helix-term lib
 tests, `cargo fmt --all --check`, and a live isolated run of every collection
 plugin with the user's configuration.
+
+## Completion row details (2026-12-13)
+
+Local core change (not an upstream PR), opt-in through `editor.completion-kind-icons`
+and `editor.completion-item-details`. Rows show a Nerd Font codicon colored by
+the matching syntax scope, the label, LSP `labelDetails.detail` right after it
+(per the LSP spec), a dimmed column with `labelDetails.description` or `detail`
+cut to one line and 40 cells, then the kind. With details on, labels use the
+`ui.text` foreground because many themes share menu and comment colors. The
+client always advertises `labelDetailsSupport`. Codepoints were checked against
+the installed Symbols Nerd Font cmap.
+Verification: row unit tests, 189 integration tests, and live gopls completions.
