@@ -10,12 +10,12 @@ The base is the official https://github.com/helix-editor/helix repository, not
 patches. Our integration branch is `main`; upstream calls its branch `master`.
 Only add further PRs when explicitly requested.
 
-## Included sources (2026-09-21)
+## Included sources (2026-12-13)
 
 | Source | Pinned revision | Purpose |
 | --- | --- | --- |
-| upstream `master` | `079a789e8cb08ead67f19e1971a1b7438b37354b` | Official Helix baseline |
-| [PR #8675](https://github.com/helix-editor/helix/pull/8675) | `09d67dfe7300ab18c267e6b0cbfbb493cce21d37` | Steel/Scheme plugin system |
+| upstream `master` | `ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4` | Official Helix baseline |
+| [PR #8675](https://github.com/helix-editor/helix/pull/8675) | `6be323a8a3f018a13a7809bd922bb21bc0dcb297` | Steel/Scheme plugin system |
 
 Steel is the only additional PR included in the current source tree. It remains
 experimental/unmerged upstream; preserve its provenance and do not describe this
@@ -284,3 +284,15 @@ policy lives in the plugin collection's `session/` package.
 Verification: `cargo test --locked -p helix-view --lib tree::` (including
 `layout_snapshot`), a locked release build, and live restore checks recorded in
 the plugin collection.
+
+## Update 2026-12-13
+
+Merged PR #8675 head `6be323a8a`, which already contains upstream `master`
+`ffcec2ede`; Steel is still unmerged upstream. Steel moved to
+`b4c8eb61d75926527ef56a15d61ef09cc7a1bbc2`, so every native plugin in the
+collection was rebuilt against it. Upstream removed `View::sync_changes` (jumps
+now store their revision) and `from_reader` returns an invalid-bytes flag; the
+document-transaction APIs were adapted.
+Verification: locked release build, 189 integration tests, 23 helix-term lib
+tests, `cargo fmt --all --check`, and a live isolated run of every collection
+plugin with the user's configuration.
