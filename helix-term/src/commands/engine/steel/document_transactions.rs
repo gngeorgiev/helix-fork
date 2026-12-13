@@ -352,7 +352,7 @@ fn validate_closed(
         None
     };
     let mut reader = file.take(MAX_DOCUMENT_BYTES as u64 + 1);
-    let (text, _, _) = from_reader(&mut reader, encoding).map_err(|error| error.to_string())?;
+    let (text, _, _, _) = from_reader(&mut reader, encoding).map_err(|error| error.to_string())?;
     if reader.limit() == 0 || text.len_bytes() > MAX_DOCUMENT_BYTES {
         return Err(format!("{} exceeds 8 MiB", path.display()));
     }
@@ -500,7 +500,6 @@ fn apply_transaction(
     transaction: &Transaction,
 ) -> Result<AppliedDocument, String> {
     doc.ensure_view_init(view.id);
-    view.sync_changes(doc);
     doc.append_changes_to_history(view);
     // Bounds and the full preimage were checked above. Native apply maps
     // every selection and view anchor and emits normal LSP notifications.
