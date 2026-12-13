@@ -23,96 +23,247 @@ use nucleo::{
 use tui::text::Spans;
 use tui::{buffer::Buffer as Surface, text::Span};
 
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::HashMap};
+
+use helix_core::unicode::{segmentation::UnicodeSegmentation, width::UnicodeWidthStr};
+
+/// Styles and options shared by every row of one completion menu.
+pub struct CompletionMenuStyle {
+    dir: Style,
+    label: Style,
+    detail: Style,
+    icons: bool,
+    details: bool,
+    kinds: HashMap<&'static str, Style>,
+}
+
+/// Longest type/signature/source text shown in a row, in terminal cells.
+const DETAIL_WIDTH: usize = 40;
+
+impl CompletionMenuStyle {
+    pub fn new(editor: &Editor) -> Self {
+        let theme = &editor.theme;
+        let config = editor.config();
+        // Only the foreground of a syntax scope: its background and modifiers
+        // (often italics) would fight the menu's own selection style.
+        let foreground = |scope: &str| match theme.try_get(scope).and_then(|style| style.fg) {
+            Some(color) => Style::default().fg(color),
+            None => Style::default(),
+        };
+        let kinds = KIND_SCOPES
+            .iter()
+            .map(|&scope| (scope, foreground(scope)))
+            .collect();
+        let detail = theme
+            .try_get("ui.menu.detail")
+            .unwrap_or_else(|| foreground("comment"));
+        // Menu text often shares the comment color: with a detail column,
+        // draw labels in the brighter text color so the two stay distinct.
+        let label = if config.completion_item_details {
+            foreground("ui.text")
+        } else {
+            Style::default()
+        };
+        Self {
+            dir: theme.get("ui.text.directory"),
+            label,
+            detail,
+            icons: config.completion_kind_icons,
+            details: config.completion_item_details,
+            kinds,
+        }
+    }
+
+    fn kind(&self, scope: &str) -> Style {
+        self.kinds.get(scope).copied().unwrap_or_default()
+    }
+}
+
+const KIND_SCOPES: &[&str] = &[
+    "ui.text",
+    "ui.text.directory",
+    "function",
+    "function.method",
+    "constructor",
+    "variable",
+    "variable.other.member",
+    "type",
+    "type.enum",
+    "type.enum.variant",
+    "type.parameter",
+    "namespace",
+    "constant",
+    "constant.numeric",
+    "keyword",
+    "string",
+    "operator",
+];
+
+/// Display name, Nerd Font codicon and theme scope for an LSP completion kind.
+fn lsp_kind(kind: lsp::CompletionItemKind) -> Option<(&'static str, &'static str, &'static str)> {
+    use lsp::CompletionItemKind as K;
+    Some(match kind {
+        K::TEXT => ("text", "\u{ea93}", "ui.text"),
+        K::METHOD => ("method", "\u{ea8c}", "function.method"),
+        K::FUNCTION => ("function", "\u{ea8c}", "function"),
+        K::CONSTRUCTOR => ("constructor", "\u{ea8c}", "constructor"),
+        K::FIELD => ("field", "\u{eb5f}", "variable.other.member"),
+        K::VARIABLE => ("variable", "\u{ea88}", "variable"),
+        K::CLASS => ("class", "\u{eb5b}", "type"),
+        K::INTERFACE => ("interface", "\u{eb61}", "type"),
+        K::MODULE => ("module", "\u{ea8b}", "namespace"),
+        K::PROPERTY => ("property", "\u{eb65}", "variable.other.member"),
+        K::UNIT => ("unit", "\u{ea96}", "constant.numeric"),
+        K::VALUE => ("value", "\u{ea95}", "constant"),
+        K::ENUM => ("enum", "\u{ea95}", "type.enum"),
+        K::KEYWORD => ("keyword", "\u{eb62}", "keyword"),
+        K::SNIPPET => ("snippet", "\u{eb66}", "string"),
+        K::COLOR => ("color", "\u{eb5c}", "constant"),
+        K::FILE => ("file", "\u{eb60}", "ui.text"),
+        K::REFERENCE => ("reference", "\u{eb36}", "variable"),
+        K::FOLDER => ("folder", "\u{ea83}", "ui.text.directory"),
+        K::ENUM_MEMBER => ("enum_member", "\u{eb5e}", "type.enum.variant"),
+        K::CONSTANT => ("constant", "\u{eb5d}", "constant"),
+        K::STRUCT => ("struct", "\u{ea91}", "type"),
+        K::EVENT => ("event", "\u{ea86}", "constant"),
+        K::OPERATOR => ("operator", "\u{eb64}", "operator"),
+        K::TYPE_PARAMETER => ("type_param", "\u{ea92}", "type.parameter"),
+        _ => return None,
+    })
+}
+
+/// Icon and theme scope for word and path completions.
+fn other_kind(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "folder" => ("\u{ea83}", "ui.text.directory"),
+        "word" => ("\u{ea93}", "ui.text"),
+        "file" | "link" => ("\u{eb60}", "ui.text"),
+        _ => ("\u{eb63}", "ui.text"),
+    }
+}
+
+/// First line of `text`, trimmed and cut to `max` cells with an ellipsis.
+fn one_line(text: &str, max: usize) -> String {
+    let line = text.lines().next().unwrap_or_default().trim();
+    if line.width() <= max {
+        return line.to_string();
+    }
+    let mut out = String::new();
+    let mut width = 0;
+    for grapheme in line.graphemes(true) {
+        let grapheme_width = grapheme.width();
+        if width + grapheme_width > max.saturating_sub(1) {
+            break;
+        }
+        width += grapheme_width;
+        out.push_str(grapheme);
+    }
+    out.push('…');
+    out
+}
+
+/// LSP color items tend to end their documentation with a `#rrggbb` swatch.
+fn documented_color(item: &lsp::CompletionItem) -> Option<Color> {
+    let text = match item.documentation.as_ref()? {
+        lsp::Documentation::String(text) => text,
+        lsp::Documentation::MarkupContent(lsp::MarkupContent { value, .. }) => value,
+    };
+    Color::from_hex(text.get(text.len().checked_sub(7)?..)?).ok()
+}
 
 impl menu::Item for CompletionItem {
-    type Data = Style;
+    type Data = CompletionMenuStyle;
 
-    fn format(&self, dir_style: &Self::Data) -> menu::Row<'_> {
-        let deprecated = match self {
+    fn format(&self, style: &Self::Data) -> menu::Row<'_> {
+        let (label, kind_name, icon, scope, deprecated, label_detail, detail, color) = match self {
             CompletionItem::Lsp(LspCompletionItem { item, .. }) => {
-                item.deprecated.unwrap_or_default()
+                let deprecated = item.deprecated.unwrap_or_default()
                     || item
                         .tags
                         .as_ref()
-                        .is_some_and(|tags| tags.contains(&lsp::CompletionItemTag::DEPRECATED))
-            }
-            CompletionItem::Other(_) => false,
-        };
-
-        let label = match self {
-            CompletionItem::Lsp(LspCompletionItem { item, .. }) => item.label.as_str(),
-            CompletionItem::Other(core::CompletionItem { label, .. }) => label,
-        };
-
-        let kind = match self {
-            CompletionItem::Lsp(LspCompletionItem { item, .. }) => match item.kind {
-                Some(lsp::CompletionItemKind::TEXT) => "text".into(),
-                Some(lsp::CompletionItemKind::METHOD) => "method".into(),
-                Some(lsp::CompletionItemKind::FUNCTION) => "function".into(),
-                Some(lsp::CompletionItemKind::CONSTRUCTOR) => "constructor".into(),
-                Some(lsp::CompletionItemKind::FIELD) => "field".into(),
-                Some(lsp::CompletionItemKind::VARIABLE) => "variable".into(),
-                Some(lsp::CompletionItemKind::CLASS) => "class".into(),
-                Some(lsp::CompletionItemKind::INTERFACE) => "interface".into(),
-                Some(lsp::CompletionItemKind::MODULE) => "module".into(),
-                Some(lsp::CompletionItemKind::PROPERTY) => "property".into(),
-                Some(lsp::CompletionItemKind::UNIT) => "unit".into(),
-                Some(lsp::CompletionItemKind::VALUE) => "value".into(),
-                Some(lsp::CompletionItemKind::ENUM) => "enum".into(),
-                Some(lsp::CompletionItemKind::KEYWORD) => "keyword".into(),
-                Some(lsp::CompletionItemKind::SNIPPET) => "snippet".into(),
-                Some(lsp::CompletionItemKind::COLOR) => item
-                    .documentation
-                    .as_ref()
-                    .and_then(|docs| {
-                        let text = match docs {
-                            lsp::Documentation::String(text) => text,
-                            lsp::Documentation::MarkupContent(lsp::MarkupContent {
-                                value, ..
-                            }) => value,
-                        };
-                        // Language servers which send Color completion items tend to include a 6
-                        // digit hex code at the end for the color. The extra 1 digit is for the '#'
-                        text.get(text.len().checked_sub(7)?..)
-                    })
-                    .and_then(|c| Color::from_hex(c).ok())
-                    .map_or("color".into(), |color| {
-                        Spans::from(vec![
-                            Span::raw("color "),
-                            Span::styled("■", Style::default().fg(color)),
-                        ])
+                        .is_some_and(|tags| tags.contains(&lsp::CompletionItemTag::DEPRECATED));
+                let (name, icon, scope) = match item.kind {
+                    Some(kind) => lsp_kind(kind).unwrap_or_else(|| {
+                        log::error!("Received unknown completion item kind: {:?}", kind);
+                        ("", "\u{eb63}", "ui.text")
                     }),
-                Some(lsp::CompletionItemKind::FILE) => "file".into(),
-                Some(lsp::CompletionItemKind::REFERENCE) => "reference".into(),
-                Some(lsp::CompletionItemKind::FOLDER) => "folder".into(),
-                Some(lsp::CompletionItemKind::ENUM_MEMBER) => "enum_member".into(),
-                Some(lsp::CompletionItemKind::CONSTANT) => "constant".into(),
-                Some(lsp::CompletionItemKind::STRUCT) => "struct".into(),
-                Some(lsp::CompletionItemKind::EVENT) => "event".into(),
-                Some(lsp::CompletionItemKind::OPERATOR) => "operator".into(),
-                Some(lsp::CompletionItemKind::TYPE_PARAMETER) => "type_param".into(),
-                Some(kind) => {
-                    log::error!("Received unknown completion item kind: {:?}", kind);
-                    "".into()
-                }
-                None => "".into(),
-            },
-            CompletionItem::Other(core::CompletionItem { kind, .. }) => kind.as_ref().into(),
+                    None => ("", "\u{eb63}", "ui.text"),
+                };
+                let label_details = item.label_details.as_ref();
+                let label_detail = label_details.and_then(|details| details.detail.as_deref());
+                let detail = label_details
+                    .and_then(|details| details.description.as_deref())
+                    .or(item.detail.as_deref());
+                let color = (item.kind == Some(lsp::CompletionItemKind::COLOR))
+                    .then(|| documented_color(item))
+                    .flatten();
+                (
+                    item.label.as_str(),
+                    name,
+                    icon,
+                    scope,
+                    deprecated,
+                    label_detail,
+                    detail,
+                    color,
+                )
+            }
+            CompletionItem::Other(core::CompletionItem { label, kind, .. }) => {
+                let (icon, scope) = other_kind(kind);
+                (
+                    label.as_ref(),
+                    kind.as_ref(),
+                    icon,
+                    scope,
+                    false,
+                    None,
+                    None,
+                    None,
+                )
+            }
         };
 
-        let label = Span::styled(
-            label,
-            if deprecated {
-                Style::default().add_modifier(Modifier::CROSSED_OUT)
-            } else if kind.0[0].content == "folder" {
-                *dir_style
-            } else {
-                Style::default()
-            },
-        );
+        let label_style = if deprecated {
+            style.label.add_modifier(Modifier::CROSSED_OUT)
+        } else if kind_name == "folder" {
+            style.dir
+        } else {
+            style.label
+        };
 
-        menu::Row::new([menu::Cell::from(label), menu::Cell::from(kind)])
+        let mut label_spans = Vec::with_capacity(4);
+        if style.icons {
+            let icon_style = match color {
+                Some(color) => Style::default().fg(color),
+                None => style.kind(scope),
+            };
+            label_spans.push(Span::styled(icon, icon_style));
+            label_spans.push(Span::raw(" "));
+        }
+        label_spans.push(Span::styled(label, label_style));
+        // The LSP spec renders labelDetails.detail directly after the label.
+        if let Some(label_detail) = label_detail {
+            label_spans.push(Span::styled(
+                one_line(label_detail, DETAIL_WIDTH),
+                style.detail,
+            ));
+        }
+
+        let kind = match color {
+            Some(color) if !style.icons => Spans::from(vec![
+                Span::raw("color "),
+                Span::styled("■", Style::default().fg(color)),
+            ]),
+            _ => Spans::from(kind_name),
+        };
+
+        let mut cells = vec![menu::Cell::from(Spans::from(label_spans))];
+        if style.details {
+            let detail = detail.map_or_else(String::new, |detail| one_line(detail, DETAIL_WIDTH));
+            cells.push(menu::Cell::from(Span::styled(detail, style.detail)));
+        }
+        cells.push(menu::Cell::from(kind));
+        menu::Row::new(cells)
     }
 }
 
@@ -133,13 +284,16 @@ impl Completion {
         let preview_completion_insert = editor.config().preview_completion_insert;
         let replace_mode = editor.config().completion_replace;
 
-        let dir_style = editor.theme.get("ui.text.directory");
+        let menu_style = CompletionMenuStyle::new(editor);
 
         // Then create the menu
-        let menu = Menu::new(items, dir_style, move |editor: &mut Editor, item, event| {
-            let (view, doc) = current!(editor);
+        let menu = Menu::new(
+            items,
+            menu_style,
+            move |editor: &mut Editor, item, event| {
+                let (view, doc) = current!(editor);
 
-            macro_rules! language_server {
+                macro_rules! language_server {
                 ($item:expr) => {
                     match editor
                         .language_servers
@@ -156,161 +310,167 @@ impl Completion {
                 };
             }
 
-            match event {
-                PromptEvent::Abort => {}
-                PromptEvent::Update if preview_completion_insert => {
-                    // Update creates "ghost" transactions which are not sent to the
-                    // lsp server to avoid messing up re-requesting completions. Once a
-                    // completion has been selected (with tab, c-n or c-p) it's always accepted whenever anything
-                    // is typed. The only way to avoid that is to explicitly abort the completion
-                    // with c-c. This will remove the "ghost" transaction.
-                    //
-                    // The ghost transaction is modeled with a transaction that is not sent to the LS.
-                    // (apply_temporary) and a savepoint. It's extremely important this savepoint is restored
-                    // (also without sending the transaction to the LS) *before any further transaction is applied*.
-                    // Otherwise incremental sync breaks (since the state of the LS doesn't match the state the transaction
-                    // is applied to).
-                    if matches!(editor.last_completion, Some(CompleteAction::Triggered)) {
-                        editor.last_completion = Some(CompleteAction::Selected {
-                            savepoint: doc.savepoint(view),
-                        })
-                    }
-                    let item = item.unwrap();
-                    let context = &editor.handlers.completions.active_completions[&item.provider()];
-                    // if more text was entered, remove it
-                    doc.restore(view, &context.savepoint, false);
-                    // always present here
-
-                    match item {
-                        CompletionItem::Lsp(item) => {
-                            let (transaction, _) = lsp_item_to_transaction(
-                                doc,
-                                view.id,
-                                &item.item,
-                                language_server!(item).offset_encoding(),
-                                trigger_offset,
-                                replace_mode,
-                            );
-                            doc.apply_temporary(&transaction, view.id)
+                match event {
+                    PromptEvent::Abort => {}
+                    PromptEvent::Update if preview_completion_insert => {
+                        // Update creates "ghost" transactions which are not sent to the
+                        // lsp server to avoid messing up re-requesting completions. Once a
+                        // completion has been selected (with tab, c-n or c-p) it's always accepted whenever anything
+                        // is typed. The only way to avoid that is to explicitly abort the completion
+                        // with c-c. This will remove the "ghost" transaction.
+                        //
+                        // The ghost transaction is modeled with a transaction that is not sent to the LS.
+                        // (apply_temporary) and a savepoint. It's extremely important this savepoint is restored
+                        // (also without sending the transaction to the LS) *before any further transaction is applied*.
+                        // Otherwise incremental sync breaks (since the state of the LS doesn't match the state the transaction
+                        // is applied to).
+                        if matches!(editor.last_completion, Some(CompleteAction::Triggered)) {
+                            editor.last_completion = Some(CompleteAction::Selected {
+                                savepoint: doc.savepoint(view),
+                            })
                         }
-                        CompletionItem::Other(core::CompletionItem { transaction, .. }) => {
-                            doc.apply_temporary(transaction, view.id)
-                        }
-                    };
-                }
-                PromptEvent::Update => {}
-                PromptEvent::Validate => {
-                    if let Some(CompleteAction::Selected { savepoint }) =
-                        editor.last_completion.take()
-                    {
-                        doc.restore(view, &savepoint, false);
-                    }
+                        let item = item.unwrap();
+                        let context =
+                            &editor.handlers.completions.active_completions[&item.provider()];
+                        // if more text was entered, remove it
+                        doc.restore(view, &context.savepoint, false);
+                        // always present here
 
-                    let item = item.unwrap();
-                    let context = &editor.handlers.completions.active_completions[&item.provider()];
-                    // if more text was entered, remove it
-                    doc.restore(view, &context.savepoint, true);
-                    // save an undo checkpoint before the completion
-                    doc.append_changes_to_history(view);
-
-                    // item always present here
-                    let (transaction, additional_edits, snippet, command) = match item.clone() {
-                        CompletionItem::Lsp(mut item) => {
-                            let language_server = language_server!(item);
-
-                            // resolve item if not yet resolved
-                            if !item.resolved {
-                                if let Some(resolved_item) = Self::resolve_completion_item(
-                                    language_server,
-                                    item.item.clone(),
-                                ) {
-                                    item.item = resolved_item;
-                                }
-                            };
-
-                            let encoding = language_server.offset_encoding();
-                            let (transaction, snippet) = lsp_item_to_transaction(
-                                doc,
-                                view.id,
-                                &item.item,
-                                encoding,
-                                trigger_offset,
-                                replace_mode,
-                            );
-                            let add_edits = item.item.additional_text_edits;
-                            let command = item.item.command.map(|command| (command, item.provider));
-
-                            (
-                                transaction,
-                                add_edits.map(|edits| (edits, encoding)),
-                                snippet,
-                                command,
-                            )
-                        }
-                        CompletionItem::Other(core::CompletionItem { transaction, .. }) => {
-                            (transaction, None, None, None)
-                        }
-                    };
-
-                    let original = doc.text().clone();
-                    doc.apply(&transaction, view.id);
-                    let placeholder = snippet.is_some();
-                    if let Some(snippet) = snippet {
-                        doc.active_snippet = match doc.active_snippet.take() {
-                            Some(active) => active.insert_subsnippet(snippet),
-                            None => ActiveSnippet::new(snippet),
+                        match item {
+                            CompletionItem::Lsp(item) => {
+                                let (transaction, _) = lsp_item_to_transaction(
+                                    doc,
+                                    view.id,
+                                    &item.item,
+                                    language_server!(item).offset_encoding(),
+                                    trigger_offset,
+                                    replace_mode,
+                                );
+                                doc.apply_temporary(&transaction, view.id)
+                            }
+                            CompletionItem::Other(core::CompletionItem { transaction, .. }) => {
+                                doc.apply_temporary(transaction, view.id)
+                            }
                         };
                     }
-
-                    editor.last_completion = Some(CompleteAction::Applied {
-                        trigger_offset,
-                        changes: completion_changes(&transaction, trigger_offset),
-                        placeholder,
-                    });
-
-                    // TODO: add additional _edits to completion_changes?
-                    if let Some((additional_edits, offset_encoding)) = additional_edits {
-                        if !additional_edits.is_empty() {
-                            // The spec places these in the text before the completion.
-                            let edits = util::generate_transaction_from_edits(
-                                &original,
-                                additional_edits,
-                                offset_encoding, // TODO: should probably transcode in Client
-                            );
-                            let completion = transaction.changes();
-                            let changes: Vec<_> = edits
-                                .changes_iter()
-                                .map(|(from, to, text)| {
-                                    if from == to {
-                                        let pos = completion.map_pos(from, Assoc::Before);
-                                        (pos, pos, text)
-                                    } else {
-                                        let from = completion.map_pos(from, Assoc::After);
-                                        let to = completion.map_pos(to, Assoc::Before).max(from);
-                                        (from, to, text)
-                                    }
-                                })
-                                .collect();
-                            let transaction = Transaction::change(doc.text(), changes.into_iter());
-                            doc.apply(&transaction, view.id);
+                    PromptEvent::Update => {}
+                    PromptEvent::Validate => {
+                        if let Some(CompleteAction::Selected { savepoint }) =
+                            editor.last_completion.take()
+                        {
+                            doc.restore(view, &savepoint, false);
                         }
-                    }
-                    if let Some((command, server_id)) = command {
-                        editor.execute_lsp_command(command, server_id);
-                    }
-                    // we could have just inserted a trigger char (like a `crate::` completion for rust
-                    // so we want to retrigger immediately when accepting a completion.
-                    trigger_auto_completion(editor, true);
-                }
-            };
 
-            // In case the popup was deleted because of an intersection w/ the auto-complete menu.
-            if event != PromptEvent::Update {
-                editor
-                    .handlers
-                    .trigger_signature_help(SignatureHelpInvoked::Automatic, editor);
-            }
-        });
+                        let item = item.unwrap();
+                        let context =
+                            &editor.handlers.completions.active_completions[&item.provider()];
+                        // if more text was entered, remove it
+                        doc.restore(view, &context.savepoint, true);
+                        // save an undo checkpoint before the completion
+                        doc.append_changes_to_history(view);
+
+                        // item always present here
+                        let (transaction, additional_edits, snippet, command) = match item.clone() {
+                            CompletionItem::Lsp(mut item) => {
+                                let language_server = language_server!(item);
+
+                                // resolve item if not yet resolved
+                                if !item.resolved {
+                                    if let Some(resolved_item) = Self::resolve_completion_item(
+                                        language_server,
+                                        item.item.clone(),
+                                    ) {
+                                        item.item = resolved_item;
+                                    }
+                                };
+
+                                let encoding = language_server.offset_encoding();
+                                let (transaction, snippet) = lsp_item_to_transaction(
+                                    doc,
+                                    view.id,
+                                    &item.item,
+                                    encoding,
+                                    trigger_offset,
+                                    replace_mode,
+                                );
+                                let add_edits = item.item.additional_text_edits;
+                                let command =
+                                    item.item.command.map(|command| (command, item.provider));
+
+                                (
+                                    transaction,
+                                    add_edits.map(|edits| (edits, encoding)),
+                                    snippet,
+                                    command,
+                                )
+                            }
+                            CompletionItem::Other(core::CompletionItem { transaction, .. }) => {
+                                (transaction, None, None, None)
+                            }
+                        };
+
+                        let original = doc.text().clone();
+                        doc.apply(&transaction, view.id);
+                        let placeholder = snippet.is_some();
+                        if let Some(snippet) = snippet {
+                            doc.active_snippet = match doc.active_snippet.take() {
+                                Some(active) => active.insert_subsnippet(snippet),
+                                None => ActiveSnippet::new(snippet),
+                            };
+                        }
+
+                        editor.last_completion = Some(CompleteAction::Applied {
+                            trigger_offset,
+                            changes: completion_changes(&transaction, trigger_offset),
+                            placeholder,
+                        });
+
+                        // TODO: add additional _edits to completion_changes?
+                        if let Some((additional_edits, offset_encoding)) = additional_edits {
+                            if !additional_edits.is_empty() {
+                                // The spec places these in the text before the completion.
+                                let edits = util::generate_transaction_from_edits(
+                                    &original,
+                                    additional_edits,
+                                    offset_encoding, // TODO: should probably transcode in Client
+                                );
+                                let completion = transaction.changes();
+                                let changes: Vec<_> = edits
+                                    .changes_iter()
+                                    .map(|(from, to, text)| {
+                                        if from == to {
+                                            let pos = completion.map_pos(from, Assoc::Before);
+                                            (pos, pos, text)
+                                        } else {
+                                            let from = completion.map_pos(from, Assoc::After);
+                                            let to =
+                                                completion.map_pos(to, Assoc::Before).max(from);
+                                            (from, to, text)
+                                        }
+                                    })
+                                    .collect();
+                                let transaction =
+                                    Transaction::change(doc.text(), changes.into_iter());
+                                doc.apply(&transaction, view.id);
+                            }
+                        }
+                        if let Some((command, server_id)) = command {
+                            editor.execute_lsp_command(command, server_id);
+                        }
+                        // we could have just inserted a trigger char (like a `crate::` completion for rust
+                        // so we want to retrigger immediately when accepting a completion.
+                        trigger_auto_completion(editor, true);
+                    }
+                };
+
+                // In case the popup was deleted because of an intersection w/ the auto-complete menu.
+                if event != PromptEvent::Update {
+                    editor
+                        .handlers
+                        .trigger_signature_help(SignatureHelpInvoked::Automatic, editor);
+                }
+            },
+        );
 
         let menu = menu.with_layer_id(Self::ID);
 
@@ -685,4 +845,32 @@ fn completion_changes(transaction: &Transaction, trigger_offset: usize) -> Vec<C
         .changes_iter()
         .filter(|(start, end, _)| (*start..=*end).contains(&trigger_offset))
         .collect()
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    #[test]
+    fn one_line_keeps_first_line_and_truncates_by_width() {
+        assert_eq!(one_line("  string  ", 40), "string");
+        assert_eq!(one_line("func()\nmore", 40), "func()");
+        assert_eq!(one_line("abcdefgh", 5), "abcd…");
+        // Wide characters count as two cells and are never split.
+        assert_eq!(one_line("界界界界", 5), "界界…");
+        assert_eq!(one_line("", 5), "");
+    }
+
+    #[test]
+    fn every_lsp_kind_has_a_name_icon_and_known_scope() {
+        for kind in lsp::CompletionItemKind::all() {
+            let (name, icon, scope) = lsp_kind(kind).expect("kind is mapped");
+            assert!(!name.is_empty());
+            assert_eq!(icon.chars().count(), 1);
+            assert!(KIND_SCOPES.contains(&scope), "{scope} is not precomputed");
+        }
+        for kind in ["file", "folder", "link", "word", "socket"] {
+            assert!(KIND_SCOPES.contains(&other_kind(kind).1));
+        }
+    }
 }

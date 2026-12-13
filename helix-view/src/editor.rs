@@ -360,6 +360,11 @@ pub struct Config {
     /// Whether to instruct the LSP to replace the entire word when applying a completion
     /// or to only insert new text
     pub completion_replace: bool,
+    /// Show a Nerd Font icon for each completion item's kind. Defaults to false.
+    pub completion_kind_icons: bool,
+    /// Show each completion item's type, signature or source beside its label.
+    /// Defaults to false.
+    pub completion_item_details: bool,
     /// `true` if helix should automatically add a line comment token if you're currently in a comment
     /// and press `enter`.
     pub continue_comments: bool,
@@ -1251,6 +1256,8 @@ impl Default for Config {
             },
             text_width: 80,
             completion_replace: false,
+            completion_kind_icons: false,
+            completion_item_details: false,
             continue_comments: true,
             workspace_lsp_roots: Vec::new(),
             default_line_ending: LineEndingConfig::default(),

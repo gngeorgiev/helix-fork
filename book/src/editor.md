@@ -49,6 +49,8 @@
 | `preview-completion-insert` | Whether to apply completion item instantly when selected | `true` |
 | `completion-trigger-len` | The min-length of word under cursor to trigger autocompletion | `2` |
 | `completion-replace` | Whether to make completions always replace the entire word and not just the part before the cursor | `false` |
+| `completion-kind-icons` | Show a [Nerd Font](https://www.nerdfonts.com/) icon for each completion item's kind, colored like the matching syntax | `false` |
+| `completion-item-details` | Show each completion item's type, signature or source in a dimmed column, styled with `ui.menu.detail` (falls back to the `comment` foreground); labels then use the `ui.text` foreground | `false` |
 | `auto-info` | Whether to display info boxes | `true` |
 | `true-color` | Whether to override automatic detection of terminal truecolor support in the event of a false negative | `false` |
 | `undercurl` | Whether to override automatic detection of terminal undercurl support in the event of a false negative | `false` |
