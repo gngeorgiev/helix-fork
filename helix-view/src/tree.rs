@@ -52,6 +52,13 @@ pub enum Layout {
     // could explore stacked/tabbed
 }
 
+/// Snapshot of the split structure: containers in child order, views as leaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LayoutNode {
+    View(ViewId),
+    Container(Layout, Vec<LayoutNode>),
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Direction {
     Up,
@@ -267,6 +274,25 @@ impl Tree {
         }
 
         self.recalculate()
+    }
+
+    /// Snapshot the split structure from the root container.
+    pub fn layout(&self) -> LayoutNode {
+        self.layout_node(self.root)
+    }
+
+    fn layout_node(&self, id: ViewId) -> LayoutNode {
+        match &self.nodes[id].content {
+            Content::View(view) => LayoutNode::View(view.id),
+            Content::Container(container) => LayoutNode::Container(
+                container.layout,
+                container
+                    .children
+                    .iter()
+                    .map(|&child| self.layout_node(child))
+                    .collect(),
+            ),
+        }
     }
 
     pub fn views(&self) -> impl Iterator<Item = (&View, bool)> {
@@ -800,6 +826,50 @@ mod test {
         assert_eq!(None, tree.find_split_in_direction(r0, Direction::Down));
         assert_eq!(None, tree.find_split_in_direction(r0, Direction::Right));
         assert_eq!(None, tree.find_split_in_direction(r0, Direction::Up));
+    }
+
+    #[test]
+    fn layout_snapshot() {
+        let mut tree = Tree::new(Rect::new(0, 0, 180, 80));
+        let view = View::new(DocumentId::default(), GutterConfig::default());
+        tree.insert(view);
+        let l0 = tree.focus;
+        assert_eq!(
+            tree.layout(),
+            LayoutNode::Container(Layout::Vertical, vec![LayoutNode::View(l0)])
+        );
+
+        let view = View::new(DocumentId::default(), GutterConfig::default());
+        tree.split(view, Layout::Vertical);
+        let r0 = tree.focus;
+
+        tree.focus = l0;
+        let view = View::new(DocumentId::default(), GutterConfig::default());
+        tree.split(view, Layout::Horizontal);
+        let l1 = tree.focus;
+
+        tree.focus = l0;
+        let view = View::new(DocumentId::default(), GutterConfig::default());
+        tree.split(view, Layout::Vertical);
+        let l2 = tree.focus;
+
+        use LayoutNode::{Container, View as Leaf};
+        assert_eq!(
+            tree.layout(),
+            Container(
+                Layout::Vertical,
+                vec![
+                    Container(
+                        Layout::Horizontal,
+                        vec![
+                            Container(Layout::Vertical, vec![Leaf(l0), Leaf(l2)]),
+                            Leaf(l1),
+                        ],
+                    ),
+                    Leaf(r0),
+                ],
+            )
+        );
     }
 
     #[test]

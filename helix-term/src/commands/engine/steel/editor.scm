@@ -233,6 +233,20 @@
 ;;
 (define editor-focused-buffer-area helix.editor-focused-buffer-area)
 
+;;@doc
+;;
+;;Get the split layout as nested lists. Containers are `(vertical child ...)`
+;;(side by side) or `(horizontal child ...)` (stacked); views are
+;;`(view view-id doc-id line column focused?)`, where line and column are the
+;;0-based position of the view's primary cursor.
+;;
+;;```scheme
+;;(editor-view-layout) -> list?
+;;```
+;;
+(provide editor-view-layout)
+(define editor-view-layout helix.editor-view-layout)
+
 (provide selected-register!)
 ;;@doc
 ;;Get currently selected register

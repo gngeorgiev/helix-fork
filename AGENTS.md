@@ -273,3 +273,14 @@ grammar/query health; the optional `lldb-dap` remains unavailable. The separate
 inline-ai package was verified with real OMP and the user-approved shortcuts.
 Its settings, policy and detailed verification record belong in the plugin
 collection, not this fork. Existing editors must restart to load these APIs.
+
+## View layout API (2026-12-13)
+
+`helix/editor.scm` exports `(editor-view-layout)`: the split tree as nested lists,
+`(vertical child ...)` (side by side), `(horizontal child ...)` (stacked), and
+`(view view-id doc-id line column focused?)` with the 0-based primary cursor.
+It is backed by the generic `Tree::layout()` snapshot in `helix-view`. Session
+policy lives in the plugin collection's `session/` package.
+Verification: `cargo test --locked -p helix-view --lib tree::` (including
+`layout_snapshot`), a locked release build, and live restore checks recorded in
+the plugin collection.

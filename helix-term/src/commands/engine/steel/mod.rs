@@ -1463,6 +1463,7 @@ fn load_editor_api(engine: &mut Engine, generate_sources: bool) {
                 .selected_register
                 .unwrap_or(cx.editor.config().default_yank_register)
         })
+        .register_fn_with_ctx(CTX, "editor-view-layout", cx_view_layout)
         .register_fn_with_ctx(CTX, "editor->doc-id", cx_get_document_id)
         .register_fn_with_ctx(CTX, "editor-switch!", cx_switch)
         .register_fn_with_ctx(
@@ -4869,6 +4870,52 @@ fn set_buffer_uri(cx: &mut Context, uri: SteelString) -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+// Split layout as nested lists: `(vertical child ...)` / `(horizontal child ...)`
+// for containers, `(view view-id doc-id line column focused?)` for views. Line
+// and column are the 0-based coordinates of the view's primary cursor.
+fn cx_view_layout(cx: &mut Context) -> steel::rvals::Result<SteelVal> {
+    fn convert(
+        editor: &Editor,
+        node: &helix_view::tree::LayoutNode,
+    ) -> steel::rvals::Result<SteelVal> {
+        use helix_view::tree::{Layout, LayoutNode};
+        match node {
+            LayoutNode::View(view_id) => {
+                let view = editor.tree.get(*view_id);
+                let doc = &editor.documents[&view.doc];
+                let text = doc.text().slice(..);
+                let cursor = doc.selection(view.id).primary().cursor(text);
+                let position = helix_core::coords_at_pos(text, cursor);
+                Ok(SteelVal::ListV(
+                    vec![
+                        SteelVal::SymbolV("view".into()),
+                        view.id.into_steelval()?,
+                        view.doc.into_steelval()?,
+                        position.row.into_steelval()?,
+                        position.col.into_steelval()?,
+                        SteelVal::BoolV(editor.tree.focus == view.id),
+                    ]
+                    .into(),
+                ))
+            }
+            LayoutNode::Container(layout, children) => {
+                let kind = match layout {
+                    Layout::Vertical => "vertical",
+                    Layout::Horizontal => "horizontal",
+                };
+                let mut list = vec![SteelVal::SymbolV(kind.into())];
+                for child in children {
+                    list.push(convert(editor, child)?);
+                }
+                Ok(SteelVal::ListV(list.into()))
+            }
+        }
+    }
+
+    let layout = cx.editor.tree.layout();
+    convert(cx.editor, &layout)
 }
 
 fn cx_current_focus(cx: &mut Context) -> helix_view::ViewId {
