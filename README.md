@@ -1,3 +1,51 @@
+# gngeorgiev/helix-fork
+
+Personal build of [Helix](https://github.com/helix-editor/helix) with the
+[Steel plugin system](https://github.com/helix-editor/helix/pull/8675) merged in.
+This is not an official Helix release. The upstream README follows below.
+
+Plugins written for this fork live in
+[gngeorgiev/helix-plugins](https://github.com/gngeorgiev/helix-plugins): file tree,
+lazygit popup, terminal, sessions, file watcher, inline AI and more.
+
+## What's different from upstream
+
+| Change | Notes |
+| --- | --- |
+| Steel plugins | [PR #8675](https://github.com/helix-editor/helix/pull/8675), Scheme plugins and native Rust extensions. See [STEEL.md](STEEL.md) |
+| `(prompt-with-context label documentation callback)` | Prompt with contextual help shown above a short editable label |
+| `editor-document-snapshot-json`, `editor-snapshots-json`, `editor-apply-edits-json` | Read documents and apply edits that only land if the text still matches, with one undo step per document |
+| `(editor-view-layout)` | Split tree snapshot with each view's document and cursor, used to restore sessions |
+| Completion row details | Kind icons and type/signature column in the completion menu, off by default |
+
+Turn on the completion details in `config.toml` (icons need a
+[Nerd Font](https://www.nerdfonts.com/)):
+
+```toml
+[editor]
+completion-kind-icons = true
+completion-item-details = true
+```
+
+## Build and install
+
+Needs Rust 1.90+, Git and a C/C++ compiler.
+
+```sh
+HELIX_DEFAULT_RUNTIME=/usr/local/share/helix/runtime \
+  cargo build --release --locked -p helix-term --features steel,git
+sudo install -m755 target/release/hx /usr/local/bin/hx
+sudo install -d /usr/local/share/helix/runtime
+tar -C runtime --exclude='./grammars/sources' -cf - . \
+  | sudo tar -C /usr/local/share/helix/runtime -xf -
+hx --health
+```
+
+Steel commands go in `~/.config/helix/helix.scm`, startup code in
+`~/.config/helix/init.scm`.
+
+---
+
 <div align="center">
 
 <h1>
